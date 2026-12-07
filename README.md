@@ -6,6 +6,13 @@ This repository builds a small customized [Zellij](https://github.com/zellij-org
 - builds Linux and macOS binaries using upstream's locked dependencies
 - publishes a GitHub Release with checksums and links to the upstream and patch-set revisions
 
+The workflow tags its exact build-repository revision before compilation and
+publishes against that existing tag. Advancing `main` during a build therefore
+does not leave release creation trying to tag an older, unreferenced workflow
+revision. Publishing verifies that the tag still points to the built revision.
+Failed runs may leave a source tag without a release. Retry a failed publish with
+**Re-run failed jobs** to reuse the existing binaries and reserved tag.
+
 ### Enable or disable a change
 
 Add a `*.patch` file to `patches/` to enable it. Delete it, or rename it to

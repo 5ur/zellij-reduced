@@ -10,28 +10,43 @@ jobs:
   resolve:
     name: Resolve upstream main
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     outputs:
       upstream_sha: ${{ steps.resolve.outputs.upstream_sha }}
       short_sha: ${{ steps.resolve.outputs.short_sha }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
     steps:
       - name: Resolve zellij-org/zellij main
         id: resolve
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          : "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}" "${GITHUB_RUN_ID:?}" \
+            "${GITHUB_RUN_ATTEMPT:?}" "${GITHUB_OUTPUT:?}" "${GITHUB_STEP_SUMMARY:?}"
 
           upstream_sha="$({
             git ls-remote --exit-code https://github.com/zellij-org/zellij.git refs/heads/main
           } | awk 'NR == 1 { print $1 }')"
 
-          if [[ ! "$upstream_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          if [[ ! "${upstream_sha}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Could not resolve zellij-org/zellij main to a commit SHA"
             exit 1
           fi
 
-          echo "upstream_sha=$upstream_sha" >> "$GITHUB_OUTPUT"
-          echo "short_sha=${upstream_sha:0:12}" >> "$GITHUB_OUTPUT"
-          echo "Upstream Zellij commit: \`$upstream_sha\`" >> "$GITHUB_STEP_SUMMARY"
+          # Keep the build commit referenced if main advances during compilation.
+          release_tag="zellij-main-${upstream_sha:0:12}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh api --silent --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f "ref=refs/tags/${release_tag}" -f "sha=${GITHUB_SHA}"
+
+          {
+            echo "release_tag=${release_tag}"
+            echo "upstream_sha=${upstream_sha}"
+            echo "short_sha=${upstream_sha:0:12}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Upstream Zellij commit: \`${upstream_sha}\`" >> "${GITHUB_STEP_SUMMARY}"
 
   build:
     name: Build ${{ matrix.name }}
@@ -339,14 +354,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SHORT_SHA: ${{ needs.resolve.outputs.short_sha }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
         run: |
           set -euo pipefail
 
-          tag="zellij-main-${SHORT_SHA}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          : "${RELEASE_TAG:?Expected reserved release tag}" "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}" "${SHORT_SHA:?}"
+          tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" --jq '.object.sha')"
+          if [[ "${tag_sha}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::Release tag ${RELEASE_TAG} points to ${tag_sha}, expected build revision ${GITHUB_SHA}"
+            exit 1
+          fi
 
-          gh release create "$tag" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
+          gh release create "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --verify-tag \
             --title "Custom Zellij ${SHORT_SHA}" \
             --notes-file release-notes.md \
             dist/zellij-linux-x86_64-v4.tar.gz \

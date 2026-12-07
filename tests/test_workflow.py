@@ -3,6 +3,7 @@
 No Rust toolchain, network access, or third-party Python packages are needed.
 """
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -121,6 +122,58 @@ class WorkflowTests(unittest.TestCase):
         self.env["UPSTREAM_SHA"] = "0" * 40
         self.assertNotEqual(self.apply().returncode, 0)
         self.assertEqual((self.source / "value.txt").read_text(), "original\n")
+
+    def prepare_release(self):
+        fake_bin = self.root / "bin"
+        fake_bin.mkdir()
+        gh = fake_bin / "gh"
+        gh.write_text(textwrap.dedent("""\
+            #!/usr/bin/env python3
+            import json, os, sys
+            with open(os.environ["GH_TRACE"], "a") as trace:
+                trace.write(json.dumps(sys.argv[1:]) + "\\n")
+            if sys.argv[1] == "api" and "--method" not in sys.argv:
+                print(os.environ["TAG_SHA"])
+            """))
+        git = fake_bin / "git"
+        git.write_text('#!/usr/bin/env python3\nimport os\n'
+                       'print(os.environ["UPSTREAM_SHA"] + "\\trefs/heads/main")\n')
+        gh.chmod(0o755)
+        git.chmod(0o755)
+        self.env.update(PATH=str(fake_bin) + os.pathsep + self.env["PATH"],
+                        GH_TRACE=str(self.root / "gh-trace"),
+                        TAG_SHA=self.env["UPSTREAM_SHA"],
+                        GITHUB_SHA=self.env["UPSTREAM_SHA"],
+                        GITHUB_REPOSITORY="owner/build-repo",
+                        GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1",
+                        GITHUB_OUTPUT=str(self.root / "outputs"),
+                        SHORT_SHA=self.env["UPSTREAM_SHA"][:12])
+
+    def test_publish_retry_reuses_reserved_tag_and_exact_build_revision(self):
+        self.prepare_release()
+        self.assert_ok(self.run_step("Resolve zellij-org/zellij main"))
+        outputs = dict(line.split("=", 1) for line in
+                       (self.root / "outputs").read_text().splitlines())
+        self.env["RELEASE_TAG"] = outputs["release_tag"]
+        self.env["GITHUB_RUN_ATTEMPT"] = "2"
+        self.assert_ok(self.run_step("Publish release"))
+        calls = [json.loads(line) for line in (self.root / "gh-trace").read_text().splitlines()]
+        self.assertIn("sha=" + self.env["GITHUB_SHA"], calls[0])
+        self.assertIn("ref=refs/tags/" + outputs["release_tag"], calls[0])
+        self.assertTrue(outputs["release_tag"].endswith("-123-1"))
+        self.assertEqual(calls[-1][:3], ["release", "create", outputs["release_tag"]])
+        self.assertIn("--verify-tag", calls[-1])
+        self.assertNotIn("--target", calls[-1])
+
+    def test_publish_refuses_tag_pointing_to_another_revision(self):
+        self.prepare_release()
+        self.env.update(RELEASE_TAG="reserved-tag", TAG_SHA="0" * 40)
+        result = self.run_step("Publish release")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("expected build revision", result.stdout)
+        calls = [json.loads(line) for line in (self.root / "gh-trace").read_text().splitlines()]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "api")
 
     def prepare_plugins(self):
         assets = self.source / "zellij-utils/assets/plugins"
