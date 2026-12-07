@@ -161,6 +161,28 @@ class WorkflowTests(unittest.TestCase):
         args = (self.source / "cargo-args.txt").read_text().splitlines()
         self.assertEqual(args[:5], ["build", "--locked", "--release", "--target", "wasm32-wasip1"])
 
+    def test_cached_plugins_are_embedded_without_running_cargo(self):
+        assets = self.prepare_plugins()
+        for path in assets.glob("*.wasm"):
+            path.write_text("restored plugin bytes")
+        self.env["PLUGIN_CACHE_HIT"] = "true"
+        self.env["FAIL_CARGO"] = "1"
+        result = self.run_step("Rebuild built-in plugins")
+        self.assert_ok(result)
+        self.assertIn("Using cached built-in plugins", result.stdout)
+        self.assertFalse((self.source / "cargo-args.txt").exists())
+        for path in assets.glob("*.wasm"):
+            self.assertEqual(path.read_text(), "restored plugin bytes")
+
+    def test_empty_cached_plugin_is_rejected(self):
+        assets = self.prepare_plugins()
+        (assets / "bars.wasm").write_bytes(b"")
+        self.env["PLUGIN_CACHE_HIT"] = "true"
+        result = self.run_step("Rebuild built-in plugins")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cached plugin is empty or missing", result.stdout)
+        self.assertFalse((self.source / "cargo-args.txt").exists())
+
     def test_plugin_build_failure_does_not_copy_old_output(self):
         assets = self.prepare_plugins()
         self.env["FAIL_CARGO"] = "1"

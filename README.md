@@ -59,10 +59,17 @@ and compact bars now share the `bars` package and `bars.wasm` asset. The
 `fixture-shared-plugin-for-tests.wasm` asset has no source package and is skipped.
 Missing sources or build outputs for buildable assets fail the job.
 
-This deliberately rebuilds all bundled plugins on each run, including with no
-patches. It costs CI compilation time but avoids maintaining a list of affected
-plugins or overlooking a shared dependency. CPU optimization flags apply only to
-the final native build, not to the WASM plugin build.
+Completed WASM assets are cached by the exact upstream revision, resolved Rust
+compiler, enabled patches, and workflow. An exact cache hit reuses the plugins
+without compiling them. A cache miss rebuilds all bundled plugins, including with
+no patches, so changes to shared dependencies cannot leave stale plugin bytes.
+The cache is saved immediately after a successful plugin build, even if a later
+native build fails. Linux and macOS can reuse the same portable WASM assets.
+
+A new upstream revision or changed build input requires a fresh plugin build.
+Only completed plugin assets are cached; native compilation and optimization
+settings are unchanged. CPU optimization flags apply only to the final native
+build, not to the WASM plugin build.
 
 ### Terminal title marker
 

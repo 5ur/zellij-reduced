@@ -123,27 +123,41 @@ jobs:
           brew install protobuf
 
       - name: Prepare upstream Rust toolchain
+        id: toolchain
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
           CPU: ${{ matrix.cpu }}
         run: |
           set -euo pipefail
+          : "${TARGET:?Expected native target}" "${CPU:?Expected CPU target}"
           cd zellij-src
 
           rustup show active-toolchain
-          rustup target add wasm32-wasip1 "$TARGET"
+          rustup target add wasm32-wasip1 "${TARGET}"
           rustc --version --verbose
 
-          if ! rustc --target "$TARGET" --print target-cpus \
+          if ! rustc --target "${TARGET}" --print target-cpus \
             | awk '{ print $1 }' \
-            | grep -Fqx -- "$CPU"; then
-            echo "::error::The upstream Rust toolchain does not support target-cpu=$CPU for $TARGET"
+            | grep -Fqx -- "${CPU}"; then
+            echo "::error::The upstream Rust toolchain does not support target-cpu=${CPU} for ${TARGET}"
             exit 1
           fi
 
+          compiler_hash="$(rustc --version | git hash-object --stdin)"
+          echo "compiler_hash=${compiler_hash}" >> "${GITHUB_OUTPUT:?Expected GitHub step outputs}"
+
+      - name: Restore built-in plugin cache
+        id: plugin-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: zellij-src/zellij-utils/assets/plugins/*.wasm
+          key: wasm-plugins-v1-${{ needs.resolve.outputs.upstream_sha }}-${{ steps.toolchain.outputs.compiler_hash }}-${{ hashFiles('patches/*.patch', '.github/workflows/build.yml') }}
+
       - name: Rebuild built-in plugins
         shell: bash
+        env:
+          PLUGIN_CACHE_HIT: ${{ steps.plugin-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           cd zellij-src
@@ -159,27 +173,45 @@ jobs:
             plugin="${asset##*/}"
             plugin="${plugin%.wasm}"
             # Upstream ships this test fixture without a Cargo package.
-            if [[ "$plugin" == fixture-shared-plugin-for-tests ]]; then
+            if [[ "${plugin}" == fixture-shared-plugin-for-tests ]]; then
               continue
             fi
-            if [[ ! -f "default-plugins/$plugin/Cargo.toml" ]]; then
-              echo "::error::No source manifest for bundled plugin $plugin"
+            if [[ ! -f "default-plugins/${plugin}/Cargo.toml" ]]; then
+              echo "::error::No source manifest for bundled plugin ${plugin}"
               exit 1
             fi
-            packages+=(-p "$plugin")
-            build_assets+=("$asset")
+            packages+=(-p "${plugin}")
+            build_assets+=("${asset}")
           done
           if (( ${#build_assets[@]} == 0 )); then
             echo "::error::No buildable plugin assets found; upstream layout changed"
             exit 1
           fi
 
+          if [[ "${PLUGIN_CACHE_HIT:-false}" == true ]]; then
+            for asset in "${build_assets[@]}"; do
+              if [[ ! -s "${asset}" ]]; then
+                echo "::error::Cached plugin is empty or missing: ${asset}"
+                exit 1
+              fi
+            done
+            echo "Using cached built-in plugins"
+            exit 0
+          fi
+
           cargo build --locked --release --target wasm32-wasip1 \
             "${packages[@]}"
 
           for asset in "${build_assets[@]}"; do
-            cp "target/wasm32-wasip1/release/${asset##*/}" "$asset"
+            cp "target/wasm32-wasip1/release/${asset##*/}" "${asset}"
           done
+
+      - name: Save built-in plugin cache
+        if: steps.plugin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: zellij-src/zellij-utils/assets/plugins/*.wasm
+          key: ${{ steps.plugin-cache.outputs.cache-primary-key }}
 
       - name: Build optimized Zellij binary
         shell: bash
