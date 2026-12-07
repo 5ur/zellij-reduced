@@ -1,24 +1,22 @@
 diff --git a/default-plugins/bars/src/compact_bar/line.rs b/default-plugins/bars/src/compact_bar/line.rs
+index 19e4465..78c6a3b 100644
 --- a/default-plugins/bars/src/compact_bar/line.rs
 +++ b/default-plugins/bars/src/compact_bar/line.rs
-@@ -6,7 +6,7 @@
+@@ -5,5 +5,5 @@ use zellij_tile::graphemes::display_width;
  use zellij_tile::prelude::*;
- use zellij_tile_utils::style;
  
 -pub(crate) const PREFIX_TEXT: &str = " Zellij ";
 +pub(crate) const PREFIX_TEXT: &str = " ";
  
  pub struct TabLineOutput {
-     pub parts: Vec<LinePart>,
 diff --git a/default-plugins/bars/src/tab_bar/line.rs b/default-plugins/bars/src/tab_bar/line.rs
+index a12000c..fe35ac5 100644
 --- a/default-plugins/bars/src/tab_bar/line.rs
 +++ b/default-plugins/bars/src/tab_bar/line.rs
-@@ -7,7 +7,7 @@
+@@ -7,5 +7,5 @@ use zellij_tile::graphemes::display_width;
  use zellij_tile::prelude::*;
- use zellij_tile_utils::style;
  
 -pub(crate) const PREFIX_TEXT: &str = " Zellij ";
 +pub(crate) const PREFIX_TEXT: &str = " ";
  
  #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
- pub struct TabLineHover {

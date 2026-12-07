@@ -90,8 +90,31 @@ class WorkflowTests(unittest.TestCase):
 
     def test_stale_patch_fails(self):
         self.patch("001.patch", "wrong-base", "patched")
-        self.assertNotEqual(self.apply().returncode, 0)
+        result = self.apply()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("::error file=patches/001.patch::", result.stdout)
+        self.assertIn(self.env["UPSTREAM_SHA"], result.stdout)
         self.assertEqual((self.source / "value.txt").read_text(), "original\n")
+
+    def test_bar_label_patch_ignores_unrelated_imports(self):
+        paths = []
+        for name, declaration in (
+                ("compact_bar", "pub struct TabLineOutput {"),
+                ("tab_bar", "#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]")):
+            path = self.source / f"default-plugins/bars/src/{name}/line.rs"
+            path.parent.mkdir(parents=True)
+            path.write_text('use unrelated::new_import;\nuse zellij_tile::prelude::*;\n\n'
+                            'pub(crate) const PREFIX_TEXT: &str = " Zellij ";\n\n'
+                            + declaration + "\n")
+            paths.append(path)
+        patches = self.root / "patches"
+        patches.mkdir()
+        original = WORKFLOW.parents[2] / "patches/0001-remove-bar-label.patch"
+        (patches / original.name).write_text(original.read_text())
+        self.assert_ok(self.apply())
+        for path in paths:
+            self.assertIn('pub(crate) const PREFIX_TEXT: &str = " ";', path.read_text())
+            self.assertIn('use unrelated::new_import;', path.read_text())
 
     def test_wrong_revision_fails_before_patching(self):
         self.patch("001.patch")

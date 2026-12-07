@@ -20,7 +20,8 @@ effect from the next build. Existing installed binaries and releases are unchang
 An empty or absent `patches/` directory is supported: it builds unmodified
 upstream sources, including upstream branding, session naming, and web support.
 A stale patch or a patch whose dependency was removed fails before compilation;
-patches are never silently skipped. Upstream main can change between runs.
+patches are never silently skipped. The failure annotation names the patch and
+the exact upstream commit that needs attention. Upstream main can change between runs.
 
 ### Patches
 
@@ -28,6 +29,7 @@ patches are never silently skipped. Upstream main can change between runs.
 
 - replaces the persistent `Zellij` label in the default and compact bars with a separating space
 - keeps session names and the existing width calculation
+- anchors the patch around the label, so unrelated import changes do not break it
 - does not change the outer terminal/window title or other screens
 
 [0002-disable-web-capability.patch](./patches/0002-disable-web-capability.patch)

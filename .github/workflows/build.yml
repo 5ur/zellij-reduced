@@ -78,12 +78,13 @@ jobs:
         run: |
           set -euo pipefail
           export LC_ALL=C
+          : "${UPSTREAM_SHA:?Expected resolved upstream commit}"
 
           cd zellij-src
 
           actual_sha="$(git rev-parse HEAD)"
-          if [[ "$actual_sha" != "$UPSTREAM_SHA" ]]; then
-            echo "::error::Expected upstream $UPSTREAM_SHA but checked out $actual_sha"
+          if [[ "${actual_sha}" != "${UPSTREAM_SHA}" ]]; then
+            echo "::error::Expected upstream ${UPSTREAM_SHA} but checked out ${actual_sha}"
             exit 1
           fi
 
@@ -94,10 +95,13 @@ jobs:
             echo "No patches enabled; building unmodified upstream sources"
           else
             for patch in "${patches[@]}"; do
-              echo "Checking $patch"
-              git apply --check "$patch"
-              echo "Applying $patch"
-              git apply "$patch"
+              echo "Checking ${patch}"
+              if ! git apply --check "${patch}"; then
+                echo "::error file=${patch#../}::Patch does not apply to upstream ${UPSTREAM_SHA}; refresh its context or disable it explicitly."
+                exit 1
+              fi
+              echo "Applying ${patch}"
+              git apply "${patch}"
             done
           fi
 
