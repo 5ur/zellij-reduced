@@ -62,9 +62,12 @@ Release binaries embed `zellij-utils/assets/plugins/*.wasm`. Applying a plugin's
 source patch alone does not update those bytes. The workflow discovers these
 assets, rebuilds their matching `default-plugins/<name>` packages together, and
 copies every rebuilt asset before compiling the binary. Upstream's tab, status,
-and compact bars now share the `bars` package and `bars.wasm` asset. The
-`fixture-shared-plugin-for-tests.wasm` asset has no source package and is skipped.
-Missing sources or build outputs for buildable assets fail the job.
+and compact bars now share the `bars` package and `bars.wasm` asset.
+
+Upstream's `fixture-plugin-for-tests` package also produces test-only binaries
+and libraries. The workflow builds that package once and skips extra assets
+matching `fixture-*-for-tests.wasm` or `fixture_*_for_tests.wasm` when they have
+no manifest of their own. Any other missing manifest or build output fails the job.
 
 Completed WASM assets are cached by the exact upstream revision, resolved Rust
 compiler, enabled patches, and workflow. An exact cache hit reuses the plugins

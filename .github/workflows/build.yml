@@ -187,11 +187,11 @@ jobs:
           for asset in "${assets[@]}"; do
             plugin="${asset##*/}"
             plugin="${plugin%.wasm}"
-            # Upstream ships this test fixture without a Cargo package.
-            if [[ "${plugin}" == fixture-shared-plugin-for-tests ]]; then
-              continue
-            fi
             if [[ ! -f "default-plugins/${plugin}/Cargo.toml" ]]; then
+              # The fixture package also produces test-only binaries and libraries.
+              if [[ "${plugin}" == fixture-*-for-tests || "${plugin}" == fixture_*_for_tests ]]; then
+                continue
+              fi
               echo "::error::No source manifest for bundled plugin ${plugin}"
               exit 1
             fi

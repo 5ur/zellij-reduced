@@ -175,10 +175,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], "api")
 
-    def prepare_plugins(self):
+    def prepare_plugins(self, *extra_packages):
         assets = self.source / "zellij-utils/assets/plugins"
         assets.mkdir(parents=True)
-        for name in ("bars", "future-plugin"):
+        for name in ("bars", "future-plugin", *extra_packages):
             (assets / f"{name}.wasm").write_text("old embedded bytes")
             manifest = self.source / f"default-plugins/{name}/Cargo.toml"
             manifest.parent.mkdir(parents=True)
@@ -242,14 +242,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotEqual(self.run_step("Rebuild built-in plugins").returncode, 0)
         self.assertEqual((assets / "bars.wasm").read_text(), "old embedded bytes")
 
-    def test_shared_test_fixture_is_not_built(self):
-        assets = self.prepare_plugins()
-        fixture = assets / "fixture-shared-plugin-for-tests.wasm"
-        fixture.write_text("test-only bytes")
+    def test_extra_test_outputs_are_not_separate_packages(self):
+        package = "fixture-plugin-for-tests"
+        assets = self.prepare_plugins(package)
+        extras = ("fixture-shared-plugin-for-tests", "fixture_library_plugin_for_tests",
+                  "fixture_future_for_tests")
+        for name in extras:
+            (assets / f"{name}.wasm").write_text("test-only bytes")
         self.assert_ok(self.run_step("Rebuild built-in plugins"))
-        self.assertEqual(fixture.read_text(), "test-only bytes")
-        self.assertNotIn("fixture-shared-plugin-for-tests",
-                         (self.source / "cargo-args.txt").read_text())
+        args = (self.source / "cargo-args.txt").read_text().splitlines()
+        self.assertEqual(args.count(package), 1)
+        for name in extras:
+            self.assertNotIn(name, args)
+            self.assertEqual((assets / f"{name}.wasm").read_text(), "test-only bytes")
 
     def test_missing_plugin_source_fails_before_cargo(self):
         self.prepare_plugins()
