@@ -46,7 +46,7 @@ jobs:
             echo "upstream_sha=${upstream_sha}"
             echo "short_sha=${upstream_sha:0:12}"
           } >> "${GITHUB_OUTPUT}"
-          echo "Upstream Zellij commit: \`${upstream_sha}\`" >> "${GITHUB_STEP_SUMMARY}"
+          echo "[Zellij ${upstream_sha:0:12}](https://github.com/zellij-org/zellij/commit/${upstream_sha})" >> "${GITHUB_STEP_SUMMARY}"
 
   prepare:
     name: Prepare source and built-in plugins
@@ -66,7 +66,7 @@ jobs:
           path: zellij-src
           persist-credentials: false
 
-      - name: Check patch workflow behavior
+      - name: Run workflow tests
         shell: bash
         run: python3 -B -m unittest discover -s tests -v
 
@@ -89,21 +89,20 @@ jobs:
 
           shopt -s nullglob
           patches=(../patches/*.patch)
-          echo "Applying ${#patches[@]} patch(es) in filename order"
           if (( ${#patches[@]} == 0 )); then
-            echo "No patches enabled; building unmodified upstream sources"
+            echo "Building upstream without patches"
           else
             for patch in "${patches[@]}"; do
               echo "Applying ${patch}"
               if ! git apply --index "${patch}"; then
-                echo "::error file=${patch#../}::Patch does not apply to upstream ${UPSTREAM_SHA}; refresh its context or disable it explicitly."
+                echo "::error file=${patch#../}::Patch no longer applies to Zellij ${UPSTREAM_SHA}. Update it or rename it to ${patch##*/}.disabled."
                 exit 1
               fi
             done
           fi
 
           git diff --cached --check
-          # A partial restore must never fall back to upstream's prebuilt bytes.
+          # A partial cache hit could otherwise leave unpatched plugins in the build.
           rm -f zellij-utils/assets/plugins/*.wasm
 
       - name: Identify plugin compiler
@@ -334,26 +333,23 @@ jobs:
           macos_archive_sha="$(sha256sum "${macos_archive}" | awk '{ print $1 }')"
 
           {
-            printf '%s  %s\n' "${linux_archive_sha}" "zellij-linux-x86_64-v4.tar.gz"
-            printf '%s  %s\n' "${macos_archive_sha}" "zellij-macos-aarch64-m5.tar.gz"
+            printf '%s  %s\n' "${linux_archive_sha}" "${linux_archive##*/}"
+            printf '%s  %s\n' "${macos_archive_sha}" "${macos_archive##*/}"
           } > dist/SHA256SUMS
 
           cat > release-notes.md <<EOF
-          Zellij CLI from upstream \`main\`, without the web server or standalone window.
+          [Zellij ${UPSTREAM_SHA:0:12}](https://github.com/zellij-org/zellij/commit/${UPSTREAM_SHA}) for Kitty and Ghostty, without the web server or standalone terminal.
 
-          [Shortcuts and release notes](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/RELEASE-NOTES.md)
+          [Shortcuts and release notes](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/RELEASE-NOTES.md) · [Build and patches](https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA})
 
-          Upstream Zellij commit: \`${UPSTREAM_SHA}\`
-          Build configuration and patch set: https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA}
+          Download the archive for your CPU and \`SHA256SUMS\`, then run \`sha256sum --ignore-missing -c SHA256SUMS\`.
 
-          - Linux: \`x86_64-unknown-linux-musl\`, Rust \`target-cpu=x86-64-v4\`
-            - binary SHA-256: \`${linux_binary_sha}\`
-            - archive SHA-256: \`${linux_archive_sha}\`
-          - macOS: \`aarch64-apple-darwin\`, Rust \`target-cpu=apple-m5\`
-            - binary SHA-256: \`${macos_binary_sha}\`
-            - archive SHA-256: \`${macos_archive_sha}\`
-
-          \`SHA256SUMS\` contains checksums for the two downloadable tar.gz assets.
+          | Target | File | SHA-256 |
+          | --- | --- | --- |
+          | macOS · Apple M5 | Archive | \`${macos_archive_sha}\` |
+          | macOS · Apple M5 | Binary | \`${macos_binary_sha}\` |
+          | Linux · x86-64-v4 · musl | Archive | \`${linux_archive_sha}\` |
+          | Linux · x86-64-v4 · musl | Binary | \`${linux_binary_sha}\` |
           EOF
 
       - name: Publish release
@@ -366,7 +362,7 @@ jobs:
           set -euo pipefail
 
           : "${RELEASE_TAG:?Expected reserved release tag}" "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}" "${SHORT_SHA:?}"
-          # A tag cleanup can remove the reservation while the binaries build.
+          # Restore a tag deleted during compilation without moving an existing tag.
           git_api="repos/${GITHUB_REPOSITORY}/git"
           ref="refs/tags/${RELEASE_TAG}"
           tag_sha="$(gh api "${git_api}/matching-refs/tags/${RELEASE_TAG}" \

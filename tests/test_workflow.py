@@ -1,7 +1,4 @@
-"""Exercise the actual workflow shell with Git fixtures and a fake Cargo boundary.
-
-No Rust toolchain, network access, or third-party Python packages are needed.
-"""
+"""Test workflow steps offline with temporary Git repos and fake cargo and gh commands."""
 
 import json
 import os
@@ -17,7 +14,7 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/build.yml"
 
 
 def step_script(name):
-    # Extract one literal run block from this workflow, not general YAML.
+    # Read the workflow's literal Bash blocks without a YAML dependency.
     step = WORKFLOW.read_text().split(f"      - name: {name}\n", 1)[1]
     block = step.split("        run: |\n", 1)[1]
     lines = []
@@ -141,6 +138,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual((self.source / "value.txt").read_text(), "original\n")
 
     def prepare_release(self):
+        build_sha = "b" * 40  # A release tag must point to the fork's commit.
         fake_bin = self.root / "bin"
         fake_bin.mkdir()
         gh = fake_bin / "gh"
@@ -164,8 +162,8 @@ class WorkflowTests(unittest.TestCase):
         git.chmod(0o755)
         self.env.update(PATH=str(fake_bin) + os.pathsep + self.env["PATH"],
                         GH_TRACE=str(self.root / "gh-trace"),
-                        TAG_SHA=self.env["UPSTREAM_SHA"],
-                        GITHUB_SHA=self.env["UPSTREAM_SHA"],
+                        TAG_SHA=build_sha,
+                        GITHUB_SHA=build_sha,
                         GITHUB_REPOSITORY="owner/build-repo",
                         GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1",
                         GITHUB_OUTPUT=str(self.root / "outputs"),
@@ -182,7 +180,7 @@ class WorkflowTests(unittest.TestCase):
         calls = [json.loads(line) for line in (self.root / "gh-trace").read_text().splitlines()]
         self.assertIn("sha=" + self.env["GITHUB_SHA"], calls[0])
         self.assertIn("ref=refs/tags/" + outputs["release_tag"], calls[0])
-        self.assertTrue(outputs["release_tag"].endswith("-123-1"))
+        self.assertEqual(outputs["release_tag"], f"zellij-main-{self.env['SHORT_SHA']}-run-123-1")
         self.assertEqual(len(calls), 3)
         self.assertEqual(calls[-1][:3], ["release", "create", outputs["release_tag"]])
         self.assertIn("--verify-tag", calls[-1])
