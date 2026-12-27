@@ -5,7 +5,6 @@
 Run **Build custom Zellij** in Actions or `gh workflow run build.yml` on
 `main`. Both runners build the same [upstream commit](https://github.com/zellij-org/zellij/commits/main).
 Update with `dld update zellij`, then run `pls apply zellij` in dotfiles.
-Use a fresh session to check a new binary. Existing servers can keep running.
 
 | Release asset | Rust target | CPU |
 | --- | --- | --- |
@@ -14,6 +13,18 @@ Use a fresh session to check a new binary. Existing servers can keep running.
 
 Each archive contains one executable named `zellij`. Check the archives with
 `sha256sum -c SHA256SUMS`. The release also lists both binary hashes.
+
+## Using the new binary
+
+**Keep Codex running** by pressing **Ctrl+O** then **d** to detach.
+Run `zellij` at the outer shell for a fresh session on the new binary.
+`zellij ls` lists sessions. `zellij attach <name>` returns to the old server
+while it's running. Kitty and Ghostty can stay open.
+
+**Reuse the same name and layout** once your jobs finish. Run
+`zellij action save-session`, press **Ctrl+O** then **q** and choose **Quit**.
+That ends the session's processes. Run `zellij attach <name>` from the outer
+shell to restore the saved layout with new processes.
 
 ## What's different
 
