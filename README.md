@@ -14,7 +14,6 @@ Use a fresh session to check a new binary. Existing servers can keep running.
 
 Each archive contains one executable named `zellij`. Check the archives with
 `sha256sum -c SHA256SUMS`. The release also lists both binary hashes.
-The Intel Mac runner cross-compiles for Apple Silicon to avoid the ARM queue.
 
 ## What's different
 
@@ -26,7 +25,9 @@ This keeps plugin HTTP support and leaves out the web server and the standalone
   the permanent Zellij label in both layouts.
 - [Automatic names](patches/0003-session-names.patch) use `session-<pid>`,
   then `-2`, `-3`, etc. Upstream still checks live and resurrectable sessions
-  and limits the search to 1,000 names. Manual names stay untouched.
+  and limits the search to 1,000 names. Plugins requesting a random name
+  get a fresh 12-digit hex ID, including when saving unnamed layouts.
+  Manual names stay untouched.
 - [Window titles](patches/0004-terminal-title-marker.patch) start with `󰷟 `
   (including the space). Kitty, Hammerspoon and Kanata use it to route keys.
   The focused pane still supplies the Vim and Neovim suffixes after a rename.

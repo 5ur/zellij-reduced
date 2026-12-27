@@ -1,5 +1,5 @@
 diff --git a/zellij-utils/src/sessions.rs b/zellij-utils/src/sessions.rs
-index a1f0d0f..ccd19ae 100644
+index a1f0d0f..a826ae2 100644
 --- a/zellij-utils/src/sessions.rs
 +++ b/zellij-utils/src/sessions.rs
 @@ -842,3 +842,5 @@ pub fn generate_unique_session_name() -> Option<String> {
@@ -9,3 +9,8 @@ index a1f0d0f..ccd19ae 100644
 +    let name = std::iter::once(format!("session-{pid}"))
 +        .chain((2..).map(|index| format!("session-{pid}-{index}")))
          .take(1000)
+@@ -868,3 +870,3 @@ pub fn get_name_generator() -> impl Iterator<Item = String> {
+ pub fn generate_random_name() -> String {
+-    get_name_generator().next().unwrap()
++    generate_session_id()
+ }

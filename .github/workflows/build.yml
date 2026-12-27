@@ -194,8 +194,7 @@ jobs:
             cpu: x86-64-v4
             archive: zellij-linux-x86_64-v4.tar.gz
           - name: macOS Apple M5
-            # Use Xcode's arm64 target without waiting for a hosted ARM runner.
-            os: macos-26-intel
+            os: macos-26
             platform: macos
             target: aarch64-apple-darwin
             cpu: apple-m5
@@ -341,6 +340,8 @@ jobs:
 
           cat > release-notes.md <<EOF
           Zellij CLI from upstream \`main\`, without the web server or standalone window.
+
+          [Shortcuts and release notes](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/RELEASE-NOTES.md)
 
           Upstream Zellij commit: \`${UPSTREAM_SHA}\`
           Build configuration and patch set: https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA}

@@ -110,7 +110,9 @@ class WorkflowTests(unittest.TestCase):
         utils.mkdir(parents=True)
         sessions = utils / "sessions.rs"
         sessions.write_text("    // New session checks\n\n    let name = get_name_generator()\n"
-                            "        .take(1000)\n        .find(available);\n")
+                            "        .take(1000)\n        .find(available);\n\n"
+                            "pub fn generate_random_name() -> String {\n"
+                            "    get_name_generator().next().unwrap()\n}\n")
         title = utils / "shared.rs"
         title.write_text('    // New title checks\n    format!(\n'
                          '        "\\u{1b}]0;{}{}\\u{07}",\n        get_session_name()\n'
@@ -129,6 +131,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('format!("session-{pid}")', sessions.read_text())
         self.assertIn('format!("session-{pid}-{index}")', sessions.read_text())
         self.assertIn(".take(1000)\n        .find(available);", sessions.read_text())
+        self.assertIn("    generate_session_id()\n}", sessions.read_text())
         self.assertIn(r'\u{1b}]0;󰷟 {}{}\u{07}', title.read_text())
 
     def test_wrong_revision_fails_before_patching(self):

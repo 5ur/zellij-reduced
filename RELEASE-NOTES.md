@@ -65,7 +65,8 @@ Mouse bindings and pane borders are configurable. Keep permanent edits in dotfil
 
 ## What this build keeps and skips
 
-- Automatic names are `session-<pid>`. Manual names work. The bars drop the logo. The `󰷟 ` title prefix and Vim/Neovim suffixes keep shortcuts working after a rename, tab switch or reattach.
+- Sessions use `session-<pid>`. Unnamed layouts get a short hex ID. Existing files and manual names stay as they are.
+- The bars drop the logo. The `󰷟 ` title prefix and Vim/Neovim suffixes keep shortcuts working after a rename, tab switch or reattach.
 - Setup, tips and release popups stay off. The default preset supplies the keys above, with a few overrides from `pls apply zellij`.
 - No standalone `zellij terminal`, `-T` window title, tray, web server, web sharing or remote web attach. The [remote inbox](https://github.com/zellij-org/zellij/pull/6035) needs another machine with a web server. The local inbox works on its own.
 
