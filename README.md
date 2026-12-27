@@ -38,10 +38,11 @@ Cargo flags. A stale patch fails the build and names the upstream revision.
 
 ## Build and recovery
 
-Actions caches Rust dependencies per target and CPU. Upstream's `xtask` builds
-and installs the bundled WASM files on a cache miss. Both runners can reuse
-those files for the exact upstream revision, compiler, patches and workflow.
-Missing or empty assets and changes to the lockfile fail the build.
+Linux applies the patches and runs upstream's `xtask` once for both targets.
+The plugin cache matches the upstream revision, compiler, patches and workflow.
+Missing or empty assets and changes to the lockfile fail the build. Both
+compilers use the same Git archive, with separate Rust caches per target.
+The Mac job needs neither Homebrew nor Protobuf.
 
 Retry **Re-run failed jobs** after a publish failure. The run reserves its tag
 before compilation and restores a deleted tag at the original build commit.

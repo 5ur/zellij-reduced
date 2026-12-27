@@ -48,27 +48,10 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
           echo "Upstream Zellij commit: \`${upstream_sha}\`" >> "${GITHUB_STEP_SUMMARY}"
 
-  build:
-    name: Build ${{ matrix.name }}
+  prepare:
+    name: Prepare source and built-in plugins
     needs: resolve
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Linux x86_64-v4
-            os: ubuntu-24.04
-            platform: linux
-            target: x86_64-unknown-linux-musl
-            cpu: x86-64-v4
-            archive: zellij-linux-x86_64-v4.tar.gz
-          - name: macOS Apple M5
-            # Use Xcode's arm64 target without waiting for a hosted ARM runner.
-            os: macos-26-intel
-            platform: macos
-            target: aarch64-apple-darwin
-            cpu: apple-m5
-            archive: zellij-macos-aarch64-m5.tar.gz
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out build repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,56 +106,39 @@ jobs:
           # A partial restore must never fall back to upstream's prebuilt bytes.
           rm -f zellij-utils/assets/plugins/*.wasm
 
-      - name: Install Linux build dependencies
-        if: matrix.platform == 'linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools protobuf-compiler
-
-      - name: Prepare upstream Rust toolchain
+      - name: Identify plugin compiler
         id: toolchain
         shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          CPU: ${{ matrix.cpu }}
         run: |
           set -euo pipefail
-          : "${TARGET:?Expected native target}" "${CPU:?Expected CPU target}"
           cd zellij-src
-
-          rustup show active-toolchain
-          rustup target add wasm32-wasip1 "${TARGET}"
-          rustc --version --verbose
-
-          if ! rustc --target "${TARGET}" --print target-cpus \
-            | awk '{ print $1 }' \
-            | grep -Fqx -- "${CPU}"; then
-            echo "::error::The upstream Rust toolchain does not support target-cpu=${CPU} for ${TARGET}"
-            exit 1
-          fi
-
           compiler_hash="$(rustc --version | git hash-object --stdin)"
           echo "compiler_hash=${compiler_hash}" >> "${GITHUB_OUTPUT:?Expected GitHub step outputs}"
 
-      - name: Cache compiled Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: zellij-src
-          key: ${{ matrix.target }}-${{ matrix.cpu }}
-          cache-bin: false
-
-      - name: Restore built-in plugin cache
+      - name: Cache built-in plugins
         id: plugin-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: zellij-src/zellij-utils/assets/plugins/*.wasm
           key: wasm-plugins-v1-${{ needs.resolve.outputs.upstream_sha }}-${{ steps.toolchain.outputs.compiler_hash }}-${{ hashFiles('patches/*.patch', '.github/workflows/build.yml') }}
 
-      - name: Install macOS plugin build dependencies
-        if: matrix.platform == 'macos' && steps.plugin-cache.outputs.cache-hit != 'true'
-        run: brew install protobuf
+      - name: Install plugin build dependencies
+        if: steps.plugin-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends protobuf-compiler
+          cd zellij-src
+          rustup target add wasm32-wasip1
+
+      - name: Cache plugin dependencies
+        if: steps.plugin-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: zellij-src
+          key: wasm32-wasip1
+          cache-bin: false
 
       - name: Rebuild built-in plugins
         shell: bash
@@ -196,12 +162,90 @@ jobs:
             fi
           done
 
-      - name: Save built-in plugin cache
-        if: steps.plugin-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Archive patched source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd zellij-src
+          # Include the indexed patches and rebuilt plugins, never target/ or .git/.
+          git add -- zellij-utils/assets/plugins/*.wasm
+          tree="$(git write-tree)"
+          git archive --prefix=zellij-src/ -o ../zellij-src.tar.gz "${tree}"
+
+      - name: Upload source for both targets
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          path: zellij-src/zellij-utils/assets/plugins/*.wasm
-          key: ${{ steps.plugin-cache.outputs.cache-primary-key }}
+          name: source
+          path: zellij-src.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64-v4
+            os: ubuntu-24.04
+            platform: linux
+            target: x86_64-unknown-linux-musl
+            cpu: x86-64-v4
+            archive: zellij-linux-x86_64-v4.tar.gz
+          - name: macOS Apple M5
+            # Use Xcode's arm64 target without waiting for a hosted ARM runner.
+            os: macos-26-intel
+            platform: macos
+            target: aarch64-apple-darwin
+            cpu: apple-m5
+            archive: zellij-macos-aarch64-m5.tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Download patched source
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: source
+
+      - name: Extract patched source
+        shell: bash
+        run: tar -xzf zellij-src.tar.gz
+
+      - name: Install Linux build dependencies
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Prepare upstream Rust toolchain
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          CPU: ${{ matrix.cpu }}
+        run: |
+          set -euo pipefail
+          : "${TARGET:?Expected native target}" "${CPU:?Expected CPU target}"
+          cd zellij-src
+
+          rustup show active-toolchain
+          rustup target add "${TARGET}"
+          rustc --version --verbose
+
+          if ! rustc --target "${TARGET}" --print target-cpus \
+            | awk '{ print $1 }' \
+            | grep -Fqx -- "${CPU}"; then
+            echo "::error::The upstream Rust toolchain does not support target-cpu=${CPU} for ${TARGET}"
+            exit 1
+          fi
+
+      - name: Cache compiled Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: zellij-src
+          key: ${{ matrix.target }}-${{ matrix.cpu }}
+          cache-bin: false
 
       - name: Build optimized Zellij binary
         shell: bash

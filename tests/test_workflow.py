@@ -279,6 +279,21 @@ class WorkflowTests(unittest.TestCase):
         (self.source / "Cargo.lock").write_text("changed\n")
         self.assertNotEqual(self.run_step("Rebuild built-in plugins").returncode, 0)
 
+    def test_native_targets_receive_the_patched_tree_with_rebuilt_plugins(self):
+        self.patch("001.patch")
+        self.prepare_plugins()
+        self.assert_ok(self.run_step("Rebuild built-in plugins"))
+        self.assert_ok(self.run_step("Archive patched source"))
+        with tarfile.open(self.root / "zellij-src.tar.gz") as archive:
+            files = {item.name: archive.extractfile(item).read()
+                     for item in archive if item.isfile()}
+        self.assertEqual(files, {
+            "zellij-src/Cargo.lock": b"locked\n",
+            "zellij-src/value.txt": b"patched\n",
+            "zellij-src/zellij-utils/assets/plugins/bars.wasm": b"rebuilt",
+            "zellij-src/zellij-utils/assets/plugins/another_output.wasm": b"rebuilt",
+        })
+
     def test_native_build_is_cli_only(self):
         self.prepare_plugins()
         self.env.update(TARGET="aarch64-apple-darwin", CPU="apple-m5")
