@@ -110,17 +110,17 @@ jobs:
             echo "No patches enabled; building unmodified upstream sources"
           else
             for patch in "${patches[@]}"; do
-              echo "Checking ${patch}"
-              if ! git apply --check "${patch}"; then
+              echo "Applying ${patch}"
+              if ! git apply --index "${patch}"; then
                 echo "::error file=${patch#../}::Patch does not apply to upstream ${UPSTREAM_SHA}; refresh its context or disable it explicitly."
                 exit 1
               fi
-              echo "Applying ${patch}"
-              git apply "${patch}"
             done
           fi
 
-          git diff --check
+          git diff --cached --check
+          # A partial restore must never fall back to upstream's prebuilt bytes.
+          rm -f zellij-utils/assets/plugins/*.wasm
 
       - name: Install Linux build dependencies
         if: matrix.platform == 'linux'
@@ -129,13 +129,6 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools protobuf-compiler
-
-      - name: Install macOS build dependencies
-        if: matrix.platform == 'macos'
-        shell: bash
-        run: |
-          set -euo pipefail
-          brew install protobuf
 
       - name: Prepare upstream Rust toolchain
         id: toolchain
@@ -162,12 +155,23 @@ jobs:
           compiler_hash="$(rustc --version | git hash-object --stdin)"
           echo "compiler_hash=${compiler_hash}" >> "${GITHUB_OUTPUT:?Expected GitHub step outputs}"
 
+      - name: Cache compiled Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: zellij-src
+          key: ${{ matrix.target }}-${{ matrix.cpu }}
+          cache-bin: false
+
       - name: Restore built-in plugin cache
         id: plugin-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: zellij-src/zellij-utils/assets/plugins/*.wasm
           key: wasm-plugins-v1-${{ needs.resolve.outputs.upstream_sha }}-${{ steps.toolchain.outputs.compiler_hash }}-${{ hashFiles('patches/*.patch', '.github/workflows/build.yml') }}
+
+      - name: Install macOS plugin build dependencies
+        if: matrix.platform == 'macos' && steps.plugin-cache.outputs.cache-hit != 'true'
+        run: brew install protobuf
 
       - name: Rebuild built-in plugins
         shell: bash
@@ -177,48 +181,18 @@ jobs:
           set -euo pipefail
           cd zellij-src
 
-          # Release binaries embed assets/plugins/*.wasm, not plugin sources.
-          # Rebuild plugin assets so patches to any plugin or shared crate
-          # are included without maintaining a second package list.
-          shopt -s nullglob
-          assets=(zellij-utils/assets/plugins/*.wasm)
-          packages=()
-          build_assets=()
-          for asset in "${assets[@]}"; do
-            plugin="${asset##*/}"
-            plugin="${plugin%.wasm}"
-            if [[ ! -f "default-plugins/${plugin}/Cargo.toml" ]]; then
-              # The fixture package also produces test-only binaries and libraries.
-              if [[ "${plugin}" == fixture-*-for-tests || "${plugin}" == fixture_*_for_tests ]]; then
-                continue
-              fi
-              echo "::error::No source manifest for bundled plugin ${plugin}"
+          if [[ "${PLUGIN_CACHE_HIT:-false}" != true ]]; then
+            cargo run --locked --package xtask -- build --release --plugins-only
+            # xtask does not pass --locked to its inner WASM build.
+            git diff --exit-code -- Cargo.lock
+          fi
+
+          git ls-files --error-unmatch -z 'zellij-utils/assets/plugins/*.wasm' |
+          while IFS= read -r -d '' asset; do
+            if [[ ! -s "${asset}" ]]; then
+              echo "::error::Built-in plugin is empty or missing: ${asset}"
               exit 1
             fi
-            packages+=(-p "${plugin}")
-            build_assets+=("${asset}")
-          done
-          if (( ${#build_assets[@]} == 0 )); then
-            echo "::error::No buildable plugin assets found; upstream layout changed"
-            exit 1
-          fi
-
-          if [[ "${PLUGIN_CACHE_HIT:-false}" == true ]]; then
-            for asset in "${build_assets[@]}"; do
-              if [[ ! -s "${asset}" ]]; then
-                echo "::error::Cached plugin is empty or missing: ${asset}"
-                exit 1
-              fi
-            done
-            echo "Using cached built-in plugins"
-            exit 0
-          fi
-
-          cargo build --locked --release --target wasm32-wasip1 \
-            "${packages[@]}"
-
-          for asset in "${build_assets[@]}"; do
-            cp "target/wasm32-wasip1/release/${asset##*/}" "${asset}"
           done
 
       - name: Save built-in plugin cache
@@ -237,11 +211,9 @@ jobs:
           set -euo pipefail
           cd zellij-src
 
-          target_env="$(printf '%s' "$TARGET" | tr '[:lower:]-' '[:upper:]_')"
-          rustflags_var="CARGO_TARGET_${target_env}_RUSTFLAGS"
-
-          env "$rustflags_var=-C target-cpu=$CPU" \
-            cargo build --locked --release --target "$TARGET" --bin zellij
+          RUSTFLAGS="-C target-cpu=${CPU:?}" \
+            cargo build --locked --release --target "${TARGET:?}" --bin zellij \
+              --no-default-features --features vendored_curl
 
       - name: Package and verify release archive
         shell: bash
@@ -252,17 +224,15 @@ jobs:
           set -euo pipefail
           cd zellij-src
 
-          rm -rf package
-          mkdir package
-          cp "target/$TARGET/release/zellij" package/zellij
-          chmod 0755 package/zellij
+          release_dir="target/${TARGET:?}/release"
+          chmod 0755 "${release_dir}/zellij"
+          # macOS tar can add a hidden ._zellij entry for file metadata.
+          COPYFILE_DISABLE=1 tar -czf "${ARCHIVE:?}" -C "${release_dir}" zellij
 
-          tar -czf "$ARCHIVE" -C package zellij
-
-          entries="$(tar -tzf "$ARCHIVE")"
-          if [[ "$entries" != "zellij" ]]; then
-            echo "::error::$ARCHIVE must contain exactly one entry named zellij"
-            printf 'archive entries:\n%s\n' "$entries"
+          entries="$(tar -tzf "${ARCHIVE}")"
+          if [[ "${entries}" != "zellij" ]]; then
+            echo "::error::${ARCHIVE} must contain exactly one entry named zellij"
+            printf 'archive entries:\n%s\n' "${entries}"
             exit 1
           fi
 
@@ -291,60 +261,51 @@ jobs:
           merge-multiple: true
 
       - name: Verify assets and generate checksums
-        id: verify
         shell: bash
         env:
           UPSTREAM_SHA: ${{ needs.resolve.outputs.upstream_sha }}
         run: |
           set -euo pipefail
 
+          : "${UPSTREAM_SHA:?}" "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}"
           linux_archive="dist/zellij-linux-x86_64-v4.tar.gz"
           macos_archive="dist/zellij-macos-aarch64-m5.tar.gz"
 
-          for archive in "$linux_archive" "$macos_archive"; do
-            if [[ ! -f "$archive" ]]; then
-              echo "::error::Missing expected release asset: $archive"
+          for archive in "${linux_archive}" "${macos_archive}"; do
+            if [[ ! -f "${archive}" ]]; then
+              echo "::error::Missing expected release asset: ${archive}"
               exit 1
             fi
 
-            entries="$(tar -tzf "$archive")"
-            if [[ "$entries" != "zellij" ]]; then
-              echo "::error::$archive must contain exactly one entry named zellij"
+            entries="$(tar -tzf "${archive}")"
+            if [[ "${entries}" != "zellij" ]]; then
+              echo "::error::${archive} must contain exactly one entry named zellij"
               exit 1
             fi
           done
 
-          mkdir -p verify/linux verify/macos
-          tar -xzf "$linux_archive" -C verify/linux
-          tar -xzf "$macos_archive" -C verify/macos
-
-          linux_binary_sha="$(sha256sum verify/linux/zellij | awk '{ print $1 }')"
-          macos_binary_sha="$(sha256sum verify/macos/zellij | awk '{ print $1 }')"
-          linux_archive_sha="$(sha256sum "$linux_archive" | awk '{ print $1 }')"
-          macos_archive_sha="$(sha256sum "$macos_archive" | awk '{ print $1 }')"
+          linux_binary_sha="$(tar -xOzf "${linux_archive}" zellij | sha256sum | awk '{ print $1 }')"
+          macos_binary_sha="$(tar -xOzf "${macos_archive}" zellij | sha256sum | awk '{ print $1 }')"
+          linux_archive_sha="$(sha256sum "${linux_archive}" | awk '{ print $1 }')"
+          macos_archive_sha="$(sha256sum "${macos_archive}" | awk '{ print $1 }')"
 
           {
-            printf '%s  %s\n' "$linux_archive_sha" "zellij-linux-x86_64-v4.tar.gz"
-            printf '%s  %s\n' "$macos_archive_sha" "zellij-macos-aarch64-m5.tar.gz"
+            printf '%s  %s\n' "${linux_archive_sha}" "zellij-linux-x86_64-v4.tar.gz"
+            printf '%s  %s\n' "${macos_archive_sha}" "zellij-macos-aarch64-m5.tar.gz"
           } > dist/SHA256SUMS
 
-          echo "linux_binary_sha=$linux_binary_sha" >> "$GITHUB_OUTPUT"
-          echo "macos_binary_sha=$macos_binary_sha" >> "$GITHUB_OUTPUT"
-          echo "linux_archive_sha=$linux_archive_sha" >> "$GITHUB_OUTPUT"
-          echo "macos_archive_sha=$macos_archive_sha" >> "$GITHUB_OUTPUT"
-
           cat > release-notes.md <<EOF
-          Unofficial custom build of Zellij from upstream \`main\`.
+          Zellij CLI from upstream \`main\`, without the web server or standalone window.
 
-          Upstream Zellij commit: \`$UPSTREAM_SHA\`
-          Build configuration and patch set: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA
+          Upstream Zellij commit: \`${UPSTREAM_SHA}\`
+          Build configuration and patch set: https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA}
 
           - Linux: \`x86_64-unknown-linux-musl\`, Rust \`target-cpu=x86-64-v4\`
-            - binary SHA-256: \`$linux_binary_sha\`
-            - archive SHA-256: \`$linux_archive_sha\`
+            - binary SHA-256: \`${linux_binary_sha}\`
+            - archive SHA-256: \`${linux_archive_sha}\`
           - macOS: \`aarch64-apple-darwin\`, Rust \`target-cpu=apple-m5\`
-            - binary SHA-256: \`$macos_binary_sha\`
-            - archive SHA-256: \`$macos_archive_sha\`
+            - binary SHA-256: \`${macos_binary_sha}\`
+            - archive SHA-256: \`${macos_archive_sha}\`
 
           \`SHA256SUMS\` contains checksums for the two downloadable tar.gz assets.
           EOF
@@ -359,7 +320,15 @@ jobs:
           set -euo pipefail
 
           : "${RELEASE_TAG:?Expected reserved release tag}" "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}" "${SHORT_SHA:?}"
-          tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" --jq '.object.sha')"
+          # A tag cleanup can remove the reservation while the binaries build.
+          git_api="repos/${GITHUB_REPOSITORY}/git"
+          ref="refs/tags/${RELEASE_TAG}"
+          tag_sha="$(gh api "${git_api}/matching-refs/tags/${RELEASE_TAG}" \
+            --jq ".[] | select(.ref == \"${ref}\") | .object.sha")"
+          if [[ -z "${tag_sha}" ]]; then
+            tag_sha="$(gh api --method POST "${git_api}/refs" \
+              -f "ref=${ref}" -f "sha=${GITHUB_SHA}" --jq '.object.sha')"
+          fi
           if [[ "${tag_sha}" != "${GITHUB_SHA}" ]]; then
             echo "::error::Release tag ${RELEASE_TAG} points to ${tag_sha}, expected build revision ${GITHUB_SHA}"
             exit 1

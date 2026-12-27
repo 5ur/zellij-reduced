@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import textwrap
 import unittest
@@ -97,25 +98,38 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn(self.env["UPSTREAM_SHA"], result.stdout)
         self.assertEqual((self.source / "value.txt").read_text(), "original\n")
 
-    def test_bar_label_patch_ignores_unrelated_imports(self):
-        paths = []
-        for name, declaration in (
-                ("compact_bar", "pub struct TabLineOutput {"),
-                ("tab_bar", "#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]")):
-            path = self.source / f"default-plugins/bars/src/{name}/line.rs"
+    def test_patches_ignore_unrelated_upstream_edits(self):
+        bars = [self.source / f"default-plugins/bars/src/{name}/line.rs"
+                for name in ("compact_bar", "tab_bar")]
+        for path in bars:
             path.parent.mkdir(parents=True)
-            path.write_text('use unrelated::new_import;\nuse zellij_tile::prelude::*;\n\n'
+            path.write_text('use unrelated::new_import;\n\n'
                             'pub(crate) const PREFIX_TEXT: &str = " Zellij ";\n\n'
-                            + declaration + "\n")
-            paths.append(path)
+                            'pub struct Changed;\n')
+        utils = self.source / "zellij-utils/src"
+        utils.mkdir(parents=True)
+        sessions = utils / "sessions.rs"
+        sessions.write_text("    // New session checks\n\n    let name = get_name_generator()\n"
+                            "        .take(1000)\n        .find(available);\n")
+        title = utils / "shared.rs"
+        title.write_text('    // New title checks\n    format!(\n'
+                         '        "\\u{1b}]0;{}{}\\u{07}",\n        get_session_name()\n'
+                         '            .map(clean),\n        pane_title\n    )\n')
+        self.git("add", ".")
         patches = self.root / "patches"
         patches.mkdir()
-        original = WORKFLOW.parents[2] / "patches/0001-remove-bar-label.patch"
-        (patches / original.name).write_text(original.read_text())
+        for name in ("0001-remove-bar-label", "0003-session-names", "0004-terminal-title-marker"):
+            original = WORKFLOW.parents[2] / "patches" / (name + ".patch")
+            if not original.is_file():
+                self.skipTest(f"{name} disabled")
+            (patches / original.name).write_bytes(original.read_bytes())
         self.assert_ok(self.apply())
-        for path in paths:
+        for path in bars:
             self.assertIn('pub(crate) const PREFIX_TEXT: &str = " ";', path.read_text())
-            self.assertIn('use unrelated::new_import;', path.read_text())
+        self.assertIn('format!("session-{pid}")', sessions.read_text())
+        self.assertIn('format!("session-{pid}-{index}")', sessions.read_text())
+        self.assertIn(".take(1000)\n        .find(available);", sessions.read_text())
+        self.assertIn(r'\u{1b}]0;󰷟 {}{}\u{07}', title.read_text())
 
     def test_wrong_revision_fails_before_patching(self):
         self.patch("001.patch")
@@ -132,8 +146,13 @@ class WorkflowTests(unittest.TestCase):
             import json, os, sys
             with open(os.environ["GH_TRACE"], "a") as trace:
                 trace.write(json.dumps(sys.argv[1:]) + "\\n")
-            if sys.argv[1] == "api" and "--method" not in sys.argv:
-                print(os.environ["TAG_SHA"])
+            if sys.argv[1] == "api" and "--jq" in sys.argv:
+                if "--method" in sys.argv:
+                    print(os.environ["GITHUB_SHA"])
+                elif "TAG_SHA" in os.environ:
+                    print(os.environ["TAG_SHA"])
+                else:
+                    sys.exit(1)
             """))
         git = fake_bin / "git"
         git.write_text('#!/usr/bin/env python3\nimport os\n'
@@ -161,9 +180,31 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("sha=" + self.env["GITHUB_SHA"], calls[0])
         self.assertIn("ref=refs/tags/" + outputs["release_tag"], calls[0])
         self.assertTrue(outputs["release_tag"].endswith("-123-1"))
+        self.assertEqual(len(calls), 3)
         self.assertEqual(calls[-1][:3], ["release", "create", outputs["release_tag"]])
         self.assertIn("--verify-tag", calls[-1])
         self.assertNotIn("--target", calls[-1])
+
+    def test_publish_restores_deleted_tag_at_original_revision(self):
+        self.prepare_release()
+        tag = "zellij-main-abcdef012345-run-123-1"
+        self.env.update(RELEASE_TAG=tag, TAG_SHA="", GITHUB_RUN_ATTEMPT="2")
+        self.assert_ok(self.run_step("Publish release"))
+        lookup, create, publish = [json.loads(line) for line in
+                                   (self.root / "gh-trace").read_text().splitlines()]
+        self.assertIn("repos/owner/build-repo/git/matching-refs/tags/" + tag, lookup)
+        self.assertEqual(create[:4], ["api", "--method", "POST", "repos/owner/build-repo/git/refs"])
+        self.assertIn("ref=refs/tags/" + tag, create)
+        self.assertIn("sha=" + self.env["GITHUB_SHA"], create)
+        self.assertEqual(publish[:3], ["release", "create", tag])
+        self.assertIn("--verify-tag", publish)
+
+    def test_publish_does_not_create_tag_on_lookup_failure(self):
+        self.prepare_release()
+        self.env["RELEASE_TAG"] = "reserved-tag"
+        del self.env["TAG_SHA"]
+        self.assertNotEqual(self.run_step("Publish release").returncode, 0)
+        self.assertEqual(len((self.root / "gh-trace").read_text().splitlines()), 1)
 
     def test_publish_refuses_tag_pointing_to_another_revision(self):
         self.prepare_release()
@@ -175,92 +216,89 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], "api")
 
-    def prepare_plugins(self, *extra_packages):
+    def prepare_plugins(self):
         assets = self.source / "zellij-utils/assets/plugins"
         assets.mkdir(parents=True)
-        for name in ("bars", "future-plugin", *extra_packages):
-            (assets / f"{name}.wasm").write_text("old embedded bytes")
-            manifest = self.source / f"default-plugins/{name}/Cargo.toml"
-            manifest.parent.mkdir(parents=True)
-            manifest.write_text(f'[package]\nname = "{name}"\n')
+        for name in ("bars", "another_output"):
+            (assets / f"{name}.wasm").write_text("upstream binary")
+        (self.source / "Cargo.lock").write_text("locked\n")
+        self.git("add", ".")
+        self.assert_ok(self.apply())
+        self.assertEqual(list(assets.glob("*.wasm")), [])
         fake_bin = self.root / "bin"
         fake_bin.mkdir()
-        # Only Cargo is replaced: the real workflow must discover packages and
-        # copy each returned WASM file into the actual embedding directory.
         cargo = fake_bin / "cargo"
         cargo.write_text(textwrap.dedent("""\
-            #!/bin/bash
-            set -euo pipefail
-            printf '%s\\n' "$@" > cargo-args.txt
-            if [[ "${FAIL_CARGO:-0}" == 1 ]]; then exit 1; fi
-            mkdir -p target/wasm32-wasip1/release
-            while (($#)); do
-              if [[ "$1" == -p ]]; then
-                shift
-                printf 'rebuilt %s' "$1" > "target/wasm32-wasip1/release/$1.wasm"
-              fi
-              shift
-            done
+            #!/usr/bin/env python3
+            import os, sys
+            from pathlib import Path
+            Path("cargo-args.txt").write_text("\\n".join(sys.argv[1:]))
+            Path("rustflags.txt").write_text(os.environ.get("RUSTFLAGS", ""))
+            if os.environ.get("FAIL_CARGO"):
+                sys.exit(1)
+            if "--plugins-only" in sys.argv:
+                for name in ("bars", "another_output"):
+                    Path(f"zellij-utils/assets/plugins/{name}.wasm").write_text("rebuilt")
             """))
         cargo.chmod(0o755)
         self.env["PATH"] = str(fake_bin) + os.pathsep + self.env["PATH"]
         return assets
 
-    def test_every_bundled_plugin_is_rebuilt_and_embedded(self):
+    def test_upstream_builds_all_plugin_outputs(self):
         assets = self.prepare_plugins()
         self.assert_ok(self.run_step("Rebuild built-in plugins"))
-        for name in ("bars", "future-plugin"):
-            self.assertEqual((assets / f"{name}.wasm").read_text(), f"rebuilt {name}")
         args = (self.source / "cargo-args.txt").read_text().splitlines()
-        self.assertEqual(args[:5], ["build", "--locked", "--release", "--target", "wasm32-wasip1"])
+        self.assertEqual(args, ["run", "--locked", "--package", "xtask", "--",
+                                "build", "--release", "--plugins-only"])
+        self.assertEqual((assets / "another_output.wasm").read_text(), "rebuilt")
 
-    def test_cached_plugins_are_embedded_without_running_cargo(self):
+    def test_cache_hit_requires_every_asset_and_skips_cargo(self):
         assets = self.prepare_plugins()
-        for path in assets.glob("*.wasm"):
-            path.write_text("restored plugin bytes")
         self.env["PLUGIN_CACHE_HIT"] = "true"
-        self.env["FAIL_CARGO"] = "1"
-        result = self.run_step("Rebuild built-in plugins")
-        self.assert_ok(result)
-        self.assertIn("Using cached built-in plugins", result.stdout)
-        self.assertFalse((self.source / "cargo-args.txt").exists())
-        for path in assets.glob("*.wasm"):
-            self.assertEqual(path.read_text(), "restored plugin bytes")
+        (assets / "bars.wasm").write_text("cached")
+        extra = assets / "another_output.wasm"
+        for data in (None, b"", b"cached"):
+            with self.subTest(data=data):
+                if data is not None:
+                    extra.write_bytes(data)
+                result = self.run_step("Rebuild built-in plugins")
+                if data:
+                    self.assert_ok(result)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(extra.name, result.stdout)
+                self.assertFalse((self.source / "cargo-args.txt").exists())
 
-    def test_empty_cached_plugin_is_rejected(self):
-        assets = self.prepare_plugins()
-        (assets / "bars.wasm").write_bytes(b"")
-        self.env["PLUGIN_CACHE_HIT"] = "true"
-        result = self.run_step("Rebuild built-in plugins")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Cached plugin is empty or missing", result.stdout)
-        self.assertFalse((self.source / "cargo-args.txt").exists())
-
-    def test_plugin_build_failure_does_not_copy_old_output(self):
-        assets = self.prepare_plugins()
-        self.env["FAIL_CARGO"] = "1"
-        self.assertNotEqual(self.run_step("Rebuild built-in plugins").returncode, 0)
-        self.assertEqual((assets / "bars.wasm").read_text(), "old embedded bytes")
-
-    def test_extra_test_outputs_are_not_separate_packages(self):
-        package = "fixture-plugin-for-tests"
-        assets = self.prepare_plugins(package)
-        extras = ("fixture-shared-plugin-for-tests", "fixture_library_plugin_for_tests",
-                  "fixture_future_for_tests")
-        for name in extras:
-            (assets / f"{name}.wasm").write_text("test-only bytes")
-        self.assert_ok(self.run_step("Rebuild built-in plugins"))
-        args = (self.source / "cargo-args.txt").read_text().splitlines()
-        self.assertEqual(args.count(package), 1)
-        for name in extras:
-            self.assertNotIn(name, args)
-            self.assertEqual((assets / f"{name}.wasm").read_text(), "test-only bytes")
-
-    def test_missing_plugin_source_fails_before_cargo(self):
+    def test_plugin_build_failure_stops_workflow(self):
         self.prepare_plugins()
-        (self.source / "default-plugins/future-plugin/Cargo.toml").unlink()
+        self.env["FAIL_CARGO"] = "1"
         self.assertNotEqual(self.run_step("Rebuild built-in plugins").returncode, 0)
-        self.assertFalse((self.source / "cargo-args.txt").exists())
+
+    def test_plugin_build_cannot_change_lockfile(self):
+        self.prepare_plugins()
+        (self.source / "Cargo.lock").write_text("changed\n")
+        self.assertNotEqual(self.run_step("Rebuild built-in plugins").returncode, 0)
+
+    def test_native_build_is_cli_only(self):
+        self.prepare_plugins()
+        self.env.update(TARGET="aarch64-apple-darwin", CPU="apple-m5")
+        self.assert_ok(self.run_step("Build optimized Zellij binary"))
+        args = (self.source / "cargo-args.txt").read_text().splitlines()
+        self.assertEqual(args, ["build", "--locked", "--release", "--target", self.env["TARGET"],
+                                "--bin", "zellij", "--no-default-features", "--features",
+                                "vendored_curl"])
+        self.assertEqual((self.source / "rustflags.txt").read_text(), "-C target-cpu=apple-m5")
+
+    def test_package_contains_one_executable(self):
+        self.env.update(TARGET="aarch64-apple-darwin", ARCHIVE="macos.tar.gz")
+        binary = self.source / "target" / self.env["TARGET"] / "release/zellij"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"binary")
+        self.assert_ok(self.run_step("Package and verify release archive"))
+        with tarfile.open(self.source / self.env["ARCHIVE"]) as archive:
+            self.assertEqual(archive.getnames(), ["zellij"])
+            self.assertEqual(archive.getmember("zellij").mode, 0o755)
+            self.assertEqual(archive.extractfile("zellij").read(), b"binary")
 
 
 if __name__ == "__main__":
