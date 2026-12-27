@@ -1,5 +1,7 @@
 # zellij-reduced
 
+[0.46 → 0.47 release notes and shortcuts](RELEASE-NOTES.md) · [Latest build](https://github.com/5ur/zellij-reduced/releases/latest)
+
 Run **Build custom Zellij** in Actions or `gh workflow run build.yml` on
 `main`. Both runners build the same [upstream commit](https://github.com/zellij-org/zellij/commits/main).
 Update with `dld update zellij`, then run `pls apply zellij` in dotfiles.
