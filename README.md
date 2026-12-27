@@ -12,6 +12,7 @@ Use a fresh session to check a new binary. Existing servers can keep running.
 
 Each archive contains one executable named `zellij`. Check the archives with
 `sha256sum -c SHA256SUMS`. The release also lists both binary hashes.
+The Intel Mac runner cross-compiles for Apple Silicon to avoid the ARM queue.
 
 ## What's different
 
@@ -27,6 +28,9 @@ This keeps plugin HTTP support and leaves out the web server and the standalone
 - [Window titles](patches/0004-terminal-title-marker.patch) start with `󰷟 `
   (including the space). Kitty, Hammerspoon and Kanata use it to route keys.
   The focused pane still supplies the Vim and Neovim suffixes after a rename.
+- [Title caching](patches/0005-refresh-attached-titles.patch) keeps one title
+  per client. Reattaching to a tiled or floating pane restores shortcuts
+  immediately, even when the editor hasn't changed its title.
 
 Only `patches/*.patch` run, in filename order. Rename one to `.patch.disabled`
 to skip it. An empty directory gives upstream behavior with the same CLI-only

@@ -62,7 +62,8 @@ jobs:
             cpu: x86-64-v4
             archive: zellij-linux-x86_64-v4.tar.gz
           - name: macOS Apple M5
-            os: macos-15
+            # Use Xcode's arm64 target without waiting for a hosted ARM runner.
+            os: macos-26-intel
             platform: macos
             target: aarch64-apple-darwin
             cpu: apple-m5

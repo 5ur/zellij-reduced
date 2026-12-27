@@ -1,0 +1,81 @@
+diff --git a/zellij-server/src/panes/floating_panes/mod.rs b/zellij-server/src/panes/floating_panes/mod.rs
+index 0d1955f..540c30c 100644
+--- a/zellij-server/src/panes/floating_panes/mod.rs
++++ b/zellij-server/src/panes/floating_panes/mod.rs
+@@ -60,3 +60,3 @@ pub struct FloatingPanes {
+     senders: ThreadSenders,
+-    window_title: Option<String>,
++    window_titles: HashMap<ClientId, String>,
+     dimmed_clients: HashSet<ClientId>,
+@@ -110,3 +110,3 @@ impl FloatingPanes {
+             senders,
+-            window_title: None,
++            window_titles: HashMap::new(),
+             dimmed_clients: HashSet::new(),
+@@ -373,3 +373,3 @@ impl FloatingPanes {
+     pub fn toggle_show_panes(&mut self, should_show_floating_panes: bool) {
+-        self.window_title = None; // clear so that it will be re-rendered once we toggle back
++        self.window_titles.clear(); // clear so that it will be re-rendered once we toggle back
+         self.show_panes = should_show_floating_panes;
+@@ -763,3 +763,3 @@ impl FloatingPanes {
+                     client_mode,
+-                    &mut self.window_title,
++                    &mut self.window_titles,
+                 );
+@@ -1555,2 +1555,3 @@ impl FloatingPanes {
+     pub fn focus_pane_for_joining_client(&mut self, client_id: ClientId) {
++        self.window_titles.clear();
+         let pane_focused_by_others = {
+diff --git a/zellij-server/src/panes/tiled_panes/mod.rs b/zellij-server/src/panes/tiled_panes/mod.rs
+index 1bf4be2..7d67664 100644
+--- a/zellij-server/src/panes/tiled_panes/mod.rs
++++ b/zellij-server/src/panes/tiled_panes/mod.rs
+@@ -93,3 +93,3 @@ pub struct TiledPanes {
+     senders: ThreadSenders,
+-    window_title: Option<String>,
++    window_titles: HashMap<ClientId, String>,
+     client_id_to_boundaries: HashMap<ClientId, Boundaries>,
+@@ -145,3 +145,3 @@ impl TiledPanes {
+             senders,
+-            window_title: None,
++            window_titles: HashMap::new(),
+             client_id_to_boundaries: HashMap::new(),
+@@ -1183,2 +1183,3 @@ impl TiledPanes {
+     pub fn focus_pane_if_client_not_focused(&mut self, pane_id: PaneId, client_id: ClientId) {
++        self.window_titles.clear();
+         match self.active_panes.get(&client_id) {
+@@ -1495,3 +1496,3 @@ impl TiledPanes {
+                         client_mode,
+-                        &mut self.window_title,
++                        &mut self.window_titles,
+                     );
+@@ -1575,3 +1576,3 @@ impl TiledPanes {
+             // we do this here so that when they are toggled off, we will make sure to re-render the title
+-            self.window_title = None;
++            self.window_titles.clear();
+         }
+diff --git a/zellij-server/src/ui/pane_contents_and_ui.rs b/zellij-server/src/ui/pane_contents_and_ui.rs
+index a6d2cb8..32ea015 100644
+--- a/zellij-server/src/ui/pane_contents_and_ui.rs
++++ b/zellij-server/src/ui/pane_contents_and_ui.rs
+@@ -360,16 +360,14 @@ impl<'a> PaneContentsAndUi<'a> {
+         client_mode: InputMode,
+-        previous_title: &mut Option<String>,
++        previous_titles: &mut HashMap<ClientId, String>,
+     ) {
+         if !self.focused_clients.contains(&client_id) {
+             return;
+         }
+         let vte_output = self.pane.render_terminal_title(client_mode);
+-        if let Some(previous_title) = previous_title {
+-            if *previous_title == vte_output {
+-                return;
+-            }
++        if previous_titles.get(&client_id) == Some(&vte_output) {
++            return;
+         }
+-        *previous_title = Some(vte_output.clone());
+         self.output
+             .add_post_vte_instruction_to_client(client_id, &vte_output);
++        previous_titles.insert(client_id, vte_output);
+     }
